@@ -90,7 +90,7 @@ actor DeviceConnectionManager {
     }
 
     @discardableResult
-    func refresh(quietScan: Bool = false) async -> Bool {
+    func refresh(quietScan: Bool = false, force: Bool = false) async -> Bool {
         let connectionMode = getPreferredConnectionMode()
         defer { lastConnectionMode = connectionMode }
 
@@ -126,7 +126,7 @@ actor DeviceConnectionManager {
                 let isOverrideIpUnchanged = lastOverrideIp == overridePeerIp
                 let isDerivedIpUnchanged = lastDerivedPeer == derivedPeerIp && lastDerivedPeerMask == derivedPeerSubnetMask
                 let isReportedIpUnchanged = lastReportedPeer == reportedPeerIp
-                if lastConnectionMode == connectionMode &&
+                if !force && lastConnectionMode == connectionMode &&
                     lastInterfacesCache == interfacesCache &&
                     isOverrideIpUnchanged && isDerivedIpUnchanged && isReportedIpUnchanged &&
                     lastIsDerivedPeerIpReachable == isDerivedPeerIpReachable &&
@@ -150,7 +150,7 @@ actor DeviceConnectionManager {
                 connectionConfigCache?.setRemoteReachable(false)
             
                 debugLog("""
-                [minimuxer] [iface] refresh - rescan routes
+                [minimuxer] [iface] refresh - rescan routes (force: \(force))
                   • mode: .\(connectionMode)
                   • local iface count: \(interfacesCache.count)
                   • probable-vpn host: \(vpnIface?.interfaceAddresses.v4.first?.host ?? "nil")
@@ -168,7 +168,7 @@ actor DeviceConnectionManager {
                 let rawServerIp = connectionConfigCache?.getRemoteServerIp()
                 let serverIp = (rawServerIp?.isEmpty ?? true) ? nil : rawServerIp
                 let reachable = await tcpProbe(serverIp)
-                if self.lastConnectionMode == connectionMode && serverIp == remoteServerIp && reachable == isRemoteServerIpReachable {
+                if !force && self.lastConnectionMode == connectionMode && serverIp == remoteServerIp && reachable == isRemoteServerIpReachable {
                     debugLog("[minimuxer] [iface] no remote server state changes detected, skipping refresh")
                     return false
                 }
@@ -187,7 +187,7 @@ actor DeviceConnectionManager {
                 reportedPeerIp = nil
             
                 debugLog("""
-                [minimuxer] [iface] refresh
+                [minimuxer] [iface] refresh (force: \(force))
                   • mode: .\(connectionMode)
                   • remote server IP: \(remoteServerIp ?? "nil")
                   • remote server reachable: \(isRemoteServerIpReachable)

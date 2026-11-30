@@ -55,6 +55,8 @@ final internal class HeartbeatService {
 
     var lastBeatSuccessful = false
 
+    private var heartbeatTask: Task<Void, Never>?
+
     // Start the heartbeat loop. ignored if a task is already active.
     func start() async {
         guard await state.tryStart() else {
@@ -62,7 +64,7 @@ final internal class HeartbeatService {
         }
 
         verboseLog("[minimuxer] Starting heartbeat task...")
-        Task.detached { [weak self] in
+        let task = Task.detached { [weak self] in
             guard let self = self else { return }
             verboseLog("[minimuxer] heartbeat-task: started")
 
@@ -72,13 +74,45 @@ final internal class HeartbeatService {
             self.lastBeatSuccessful = false
             verboseLog("[minimuxer] heartbeat-task: stopped")
         }
+        self.heartbeatTask = task
     }
 
-    // Signal the heartbeat task to stop. will exit on next iteration.
+    /// Signal the heartbeat task to stop and wait for it to terminate cleanly.
     func stop() async {
         await state.stop()
         lastBeatSuccessful = false
-        verboseLog("[minimuxer] HeartbeatService stop requested")
+        let task = heartbeatTask
+        heartbeatTask = nil
+        task?.cancel()
+        _ = await task?.value
+        await state.terminate()
+        verboseLog("[minimuxer] HeartbeatService stop completed")
+    }
+
+    /// Restart the heartbeat loop and optionally wait until the first heartbeat succeeds.
+    @discardableResult
+    func restart(timeout: TimeInterval = 8.0) async -> Bool {
+        verboseLog("[minimuxer] HeartbeatService restarting...")
+        await stop()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        await start()
+        return await waitUntilReady(timeout: timeout)
+    }
+
+    /// Wait until the first heartbeat succeeds, or timeout expires.
+    /// Returns true if ready, false on timeout / cancellation.
+    @discardableResult
+    func waitUntilReady(timeout: TimeInterval = 10.0) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !lastBeatSuccessful {
+            if Task.isCancelled { return false }
+            if Date() >= deadline {
+                verboseLog("[minimuxer] heartbeat waitUntilReady timed out after \(timeout)s")
+                return false
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return true
     }
 
     private func logIfNeeded(_ message: String, isVerbose: Bool = false) {
@@ -95,6 +129,7 @@ final internal class HeartbeatService {
     private func heartbeatLoop() async {
         if self.gateway.requiresUsbmuxd {
             while !self.proxyServer.isListening {
+                if Task.isCancelled { return }
                 logIfNeeded("Waiting for usbmuxd to be ready...", isVerbose: true)
                 try? await Task.sleep(nanoseconds: sleepNs)
             }
@@ -103,7 +138,7 @@ final internal class HeartbeatService {
 
         var currentInterval: UInt64 = MinimuxerConstants.heartbeatInterval
 
-        while await state.running {
+        while await state.running && !Task.isCancelled {
             let tunnelPeerIp: String
             do {
                 tunnelPeerIp = try await self.endpoint.ip()
@@ -130,8 +165,14 @@ final internal class HeartbeatService {
             } catch {
                 logIfNeeded("Heartbeat failed: \(error)")
                 lastBeatSuccessful = false
-                try? await Task.sleep(nanoseconds: sleepNs)
             }
+
+            // FIX: sleep between beats on BOTH success and failure paths.
+            // Previously missing on success -> runaway loop -> lockdownd session thrashing
+            // -> debugserver failed with SessionInactive on iOS 16.
+            // sleepNs = heartbeatInterval (ms) * 1_000_000 = 1s; upstream 1s cadence kept.
+            if Task.isCancelled { return }
+            try? await Task.sleep(nanoseconds: sleepNs)
         }
     }
 }

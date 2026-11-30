@@ -89,11 +89,15 @@ final internal class NetworkObserverService: NetworkObserverAPI, @unchecked Send
     }
     
     func refreshEndpoint() async {
+        await refreshEndpoint(force: false)
+    }
+
+    func refreshEndpoint(force: Bool) async {
         let manager = self.connectionManager
-        verboseLog("[minimuxer] [net] refreshing interfaces list and peers")
-        let ifacesChanged = await manager.refresh()
-        
-        guard ifacesChanged else {
+        verboseLog("[minimuxer] [net] refreshing interfaces list and peers (force: \(force))")
+        let ifacesChanged = await manager.refresh(force: force)
+
+        guard ifacesChanged || force else {
             return
         }
         
@@ -127,18 +131,24 @@ final internal class NetworkObserverService: NetworkObserverAPI, @unchecked Send
 
                     if let peer = effectiveIp {
                         verboseLog("[minimuxer] [net] update device IP with effective tunnel peer: '\(effectivePeer)'")
-                        await self.endpoint.update(peer)
-                        self.proxyServer.notifyDeviceAttached(tunnelPeerIp: peer)
+                        let changed = await self.endpoint.update(peer)
+                        if changed {
+                            self.proxyServer.notifyDeviceAttached(tunnelPeerIp: peer)
+                        }
                     } else {
                         verboseLog("[minimuxer] [net] peer not available for \(info.name)")
-                        await self.endpoint.clear()
-                        self.proxyServer.notifyDeviceDetached()
+                        let wasSet = await self.endpoint.clear()
+                        if wasSet {
+                            self.proxyServer.notifyDeviceDetached()
+                        }
                     }
 
                 } else {
                     verboseLog("[minimuxer] [net] no local VPN interface detected")
-                    await self.endpoint.clear()
-                    self.proxyServer.notifyDeviceDetached()
+                    let wasSet = await self.endpoint.clear()
+                    if wasSet {
+                        self.proxyServer.notifyDeviceDetached()
+                    }
                 }
             
             case .remoteServer:
@@ -150,16 +160,22 @@ final internal class NetworkObserverService: NetworkObserverAPI, @unchecked Send
                     
                     """)
                     if isReachable {
-                        await self.endpoint.update(remoteIp)
-                        self.proxyServer.notifyDeviceAttached(tunnelPeerIp: remoteIp)
+                        let changed = await self.endpoint.update(remoteIp)
+                        if changed {
+                            self.proxyServer.notifyDeviceAttached(tunnelPeerIp: remoteIp)
+                        }
                     } else {
-                        await self.endpoint.clear()
-                        self.proxyServer.notifyDeviceDetached()
+                        let wasSet = await self.endpoint.clear()
+                        if wasSet {
+                            self.proxyServer.notifyDeviceDetached()
+                        }
                     }
                 } else {
                     verboseLog("[minimuxer] [net] remote server endpoint unreachable")
-                    await self.endpoint.clear()
-                    self.proxyServer.notifyDeviceDetached()
+                    let wasSet = await self.endpoint.clear()
+                    if wasSet {
+                        self.proxyServer.notifyDeviceDetached()
+                    }
                 }
             }
     }
