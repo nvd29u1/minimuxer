@@ -122,6 +122,40 @@ actor DeviceConnectionManager {
                 let rawOverrideIp = connectionConfigCache?.getOverrideTunnelPeerIp()
                 overridePeerIp = (rawOverrideIp?.isEmpty ?? true) ? nil : rawOverrideIp
                 isOverridePeerIpReachable = await tcpProbe(overridePeerIp)
+
+                // NVD 1.2 build 7: override-rescue — derived peer discovery
+                // failed (LocalDevVPN /32, see SideStore #1466) but the
+                // override peer answers lockdownd. NetworkObserverService
+                // only sets the device endpoint when vpnIface is set, and
+                // vpnIface is set only when a DERIVED candidate probes OK —
+                // so a reachable override (e.g. the Wi-Fi IP from build 5)
+                // could never take effect on its own: the endpoint stayed
+                // cleared and fetchUDID kept failing with
+                // DeviceEndpointNotInitialized even when the override was
+                // reachable. If the override really answers the lockdownd
+                // port, adopt the LocalDevVPN tunnel (10.7.* if present,
+                // else the first utun) so the existing override branch in
+                // refreshEndpoint can set the endpoint to it. Probe-gated:
+                // an unreachable override changes nothing, and the normal
+                // derived path is untouched when it works.
+                // Needs proper testing.
+                if vpnIface == nil, let override = overridePeerIp, isOverridePeerIpReachable {
+                    let tunnels = Self.resolveCandidateTunnels(from: interfacesCache)
+                    let tunnel = tunnels.first(where: { $0.interfaceAddresses.v4.contains(where: { $0.host.hasPrefix("10.7.") }) }) ?? tunnels.first
+                    if let tunnel {
+                        vpnIface = tunnel
+                        reportedPeerIp = tunnel.linkLayerDestinationIP?.v4?.host
+                        debugLog("[minimuxer] [iface] derived peer unreachable but override \(override) answers lockdownd; using tunnel \(tunnel.name) with override peer")
+                    }
+                } else if vpnIface == nil, let tunnel = Self.resolveCandidateTunnels(from: interfacesCache).first {
+                    // Diagnostic only: log the tunnel's kernel routes so a
+                    // future device log shows whether 10.7.0.1 is even
+                    // routed through the utun (route missing = LocalDevVPN
+                    // tunnel settings; route present but probe dead =
+                    // LocalDevVPN forwarder not answering).
+                    let dests = tunnel.destinationRoutes.compactMap { $0.destinationIPv4 ?? $0.destinationIPv6 }
+                    debugLog("[minimuxer] [iface] derived peer unreachable on \(tunnel.name); kernel routes for tunnel: [\(dests.joined(separator: ", "))]")
+                }
             
                 let isOverrideIpUnchanged = lastOverrideIp == overridePeerIp
                 let isDerivedIpUnchanged = lastDerivedPeer == derivedPeerIp && lastDerivedPeerMask == derivedPeerSubnetMask
