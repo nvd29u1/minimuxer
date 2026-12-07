@@ -167,7 +167,7 @@ final internal class MinimuxerImpl: MinimuxerAPI {
             switch connectionMode {
                 case .localVPN:
                     debugLog("[minimuxer] minimuxer not ready: tunnel peer IP not available despite tunnel iface being present")
-                    return .failure(.noDevice("VPN tunnel iface is up but tunnel peer IP is not yet reachable — VPN may not be routing device traffic correctly. Cause: \(error.localizedDescription)"))
+                    return .failure(.noDevice("Không thấy máy qua VPN: tunnel đã lên nhưng không dò được máy qua tunnel. Bật đồng bộ qua Wi-Fi cho máy này (cắm cáp vào máy tính, mở Finder rồi bật đồng bộ qua Wi-Fi), mở LocalDevVPN rồi thử lại. Nguyên nhân: \(error.localizedDescription)"))
                 case .remoteServer:
                     debugLog("[minimuxer] minimuxer not ready: remote endpoint IP is not configured or reachable")
                     return .failure(.noDevice("Remote endpoint IP is not configured or reachable. Cause: \(error.localizedDescription)"))
@@ -181,7 +181,7 @@ final internal class MinimuxerImpl: MinimuxerAPI {
             switch connectionMode {
                 case .localVPN:
                     debugLog("[minimuxer] minimuxer not ready: failed to connect to tunnel peer IP")
-                    return .failure(.invalidVPN("VPN tunnel iface is up and tunnel peer IP \(deviceIp) is known, but TCP port poll failed — device may be unreachable on this interface"))
+                    return .failure(.invalidVPN("Biết địa chỉ máy (\(deviceIp)) nhưng không kết nối được cổng trên máy — kiểm tra máy có cùng mạng Wi-Fi và đã bật đồng bộ qua Wi-Fi chưa, rồi thử lại"))
                 case .remoteServer:
                     debugLog("[minimuxer] minimuxer not ready: failed to connect to remote endpoint IP \(deviceIp)")
                     return .failure(.notReachable("Remote endpoint \(deviceIp) is configured, but TCP port poll failed — target device is unreachable"))

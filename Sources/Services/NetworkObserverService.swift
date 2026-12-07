@@ -120,31 +120,49 @@ final internal class NetworkObserverService: NetworkObserverAPI, @unchecked Send
                       • destinationGatewayIPs: [\(info.destinationGatewayIPs.map { $0.description }.joined(separator: ", "))]
                     
                     """)
+                }
 
-                    let overrideIp = await manager.overridePeerIp
-                    let isOverridden = !(overrideIp ?? "").isEmpty
-
-                    let effectiveIp = await isOverridden
-                            ? (manager.isOverridePeerIpReachable ? overrideIp : nil)            // when override active, we don't question user intent
-                            : (manager.isDerivedPeerIpReachable ? manager.derivedPeerIp : nil)  // only if not overriden, we try to use auto discovered
-                    let effectivePeer = isOverridden ? "overridePeer" : "derivedPeerIp"
-
-                    if let peer = effectiveIp {
-                        verboseLog("[minimuxer] [net] update device IP with effective tunnel peer: '\(effectivePeer)'")
-                        let changed = await self.endpoint.update(peer)
-                        if changed {
-                            self.proxyServer.notifyDeviceAttached(tunnelPeerIp: peer)
-                        }
+                // NVD 1.0 build 12: chọn peer hiệu dụng theo thứ tự,
+                // rơi xuống dần thay vì chết cứng ở override không tới
+                // được. Override do người dùng tự đặt (khác 10.7.0.1
+                // mặc định) thì vẫn giữ nghiêm — không tới được là
+                // không có endpoint ("we don't question user intent").
+                // Override mặc định 10.7.0.1 hoặc không có override thì
+                // rơi xuống derived rồi Wi-Fi (en0): utun /32 chỉ route
+                // chính nó nên probe tới 10.7.0.1 luôn thất bại, trong
+                // khi lockdownd vẫn nghe trên Wi-Fi khi bật đồng bộ qua
+                // Wi-Fi. Endpoint Wi-Fi vẫn được đặt dù vpnIface == nil
+                // vì kết nối qua Wi-Fi không cần tunnel.
+                let overrideIp = await manager.overridePeerIp
+                let effectiveIp: String?
+                if let overrideIp, !overrideIp.isEmpty, overrideIp != "10.7.0.1" {
+                    effectiveIp = await manager.isOverridePeerIpReachable ? overrideIp : nil
+                } else if let overrideIp, !overrideIp.isEmpty {
+                    if await manager.isOverridePeerIpReachable {
+                        effectiveIp = overrideIp
+                    } else if await manager.isDerivedPeerIpReachable {
+                        effectiveIp = await manager.derivedPeerIp
+                    } else if await manager.isWifiPeerIpReachable {
+                        effectiveIp = await manager.wifiPeerIp
                     } else {
-                        verboseLog("[minimuxer] [net] peer not available for \(info.name)")
-                        let wasSet = await self.endpoint.clear()
-                        if wasSet {
-                            self.proxyServer.notifyDeviceDetached()
-                        }
+                        effectiveIp = nil
                     }
-
+                } else if await manager.isDerivedPeerIpReachable {
+                    effectiveIp = await manager.derivedPeerIp
+                } else if await manager.isWifiPeerIpReachable {
+                    effectiveIp = await manager.wifiPeerIp
                 } else {
-                    verboseLog("[minimuxer] [net] no local VPN interface detected")
+                    effectiveIp = nil
+                }
+
+                if let peer = effectiveIp {
+                    verboseLog("[minimuxer] [net] update device IP with effective tunnel peer: '\(peer)'")
+                    let changed = await self.endpoint.update(peer)
+                    if changed {
+                        self.proxyServer.notifyDeviceAttached(tunnelPeerIp: peer)
+                    }
+                } else {
+                    verboseLog("[minimuxer] [net] no reachable peer (tunnel/override/Wi-Fi)")
                     let wasSet = await self.endpoint.clear()
                     if wasSet {
                         self.proxyServer.notifyDeviceDetached()

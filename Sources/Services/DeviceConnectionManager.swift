@@ -29,6 +29,13 @@ actor DeviceConnectionManager {
     var overridePeerIp: String?
     var isOverridePeerIpReachable = false
 
+    // NVD 1.0 build 12: peer Wi-Fi — utun /32 chỉ route chính nó nên
+    // probe tới peer tunnel luôn thất bại; khi không còn peer tunnel
+    // nào tới được thì thử thẳng địa chỉ Wi-Fi của chính máy (en0),
+    // lockdownd nghe ở đó khi bật đồng bộ qua Wi-Fi.
+    var wifiPeerIp: String?
+    var isWifiPeerIpReachable = false
+
     // remote server params
     var remoteServerIp: String?
     var isRemoteServerIpReachable = false
@@ -109,6 +116,8 @@ actor DeviceConnectionManager {
                 let lastOverrideIp = overridePeerIp
                 let lastIsDerivedPeerIpReachable = isDerivedPeerIpReachable
                 let lastIsOverridePeerIpReachable = isOverridePeerIpReachable
+                let lastWifiPeer = wifiPeerIp
+                let lastIsWifiPeerIpReachable = isWifiPeerIpReachable
                 // set new states
                 interfacesCache = NetworkIfaceScanner.scan(quiet: quietScan)
                 
@@ -156,6 +165,24 @@ actor DeviceConnectionManager {
                     let dests = tunnel.destinationRoutes.compactMap { $0.destinationIPv4 ?? $0.destinationIPv6 }
                     debugLog("[minimuxer] [iface] derived peer unreachable on \(tunnel.name); kernel routes for tunnel: [\(dests.joined(separator: ", "))]")
                 }
+
+                // NVD 1.0 build 12: peer Wi-Fi — chỉ dò khi không còn
+                // peer tunnel nào tới được (derived + override đều
+                // chết), để đường tunnel đang chạy tốt không bị chạm.
+                // Probe TCP tới cổng lockdownd của địa chỉ Wi-Fi (en0)
+                // của chính máy; chỉ tới được khi máy bật đồng bộ qua
+                // Wi-Fi. Không đổi override của người dùng, không chạm
+                // đường derived/override.
+                if !isDerivedPeerIpReachable && !isOverridePeerIpReachable {
+                    let wifiIp = interfacesCache
+                        .first(where: { $0.name == "en0" })
+                        .flatMap { $0.interfaceAddresses.v4.first(where: { !$0.host.hasPrefix("169.254.") })?.host }
+                    wifiPeerIp = wifiIp
+                    isWifiPeerIpReachable = await tcpProbe(wifiIp)
+                } else {
+                    wifiPeerIp = nil
+                    isWifiPeerIpReachable = false
+                }
             
                 let isOverrideIpUnchanged = lastOverrideIp == overridePeerIp
                 let isDerivedIpUnchanged = lastDerivedPeer == derivedPeerIp && lastDerivedPeerMask == derivedPeerSubnetMask
@@ -164,7 +191,9 @@ actor DeviceConnectionManager {
                     lastInterfacesCache == interfacesCache &&
                     isOverrideIpUnchanged && isDerivedIpUnchanged && isReportedIpUnchanged &&
                     lastIsDerivedPeerIpReachable == isDerivedPeerIpReachable &&
-                    lastIsOverridePeerIpReachable == isOverridePeerIpReachable
+                    lastIsOverridePeerIpReachable == isOverridePeerIpReachable &&
+                    lastWifiPeer == wifiPeerIp &&
+                    lastIsWifiPeerIpReachable == isWifiPeerIpReachable
                 {
                     debugLog("[minimuxer] [iface] no interface state changes detected, skipping refresh")
                     return false
@@ -194,6 +223,8 @@ actor DeviceConnectionManager {
                   • probable-vpn derived peer mask: \(derivedPeerSubnetMask ?? "nil")
                   • override peer IP: \(overridePeerIp ?? "nil")
                   • override peer reachable: \(isOverridePeerIpReachable)
+                  • wifi peer IP: \(wifiPeerIp ?? "nil")
+                  • wifi peer reachable: \(isWifiPeerIpReachable)
                 
                 """)
                 return true
