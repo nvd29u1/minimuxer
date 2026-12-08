@@ -136,12 +136,29 @@ final internal class MinimuxerImpl: MinimuxerAPI {
             case .localVPN:
                 let uTunPresent = net.isUTunAvailable
                 if !uTunPresent {
-                    debugLog("[minimuxer] minimuxer not ready: no utun interface found")
-                    return .failure(.noVPN("No utun interface detected — LocalDevVPN is not connected"))
+                    // NVD Sideload 1.0 build 13: khong co utun — dung
+                    // endpoint hien tai (vd peer Wi-Fi tu build 12) neu
+                    // no tra loi lockdownd; chi bao loi khi khong co
+                    // duong nao toi duoc may. Truoc day chet ngay o day
+                    // du endpoint Wi-Fi van dung duoc, nen duong cai
+                    // khong bao gio thu duoc Wi-Fi khi VPN tat.
+                    let wifiUsable: Bool = {
+                        guard let ip = try? await self.endpoint.ip() else { return false }
+                        return testDeviceConnection(ifaddr: ip)
+                    }()
+                    if !wifiUsable {
+                        debugLog("[minimuxer] minimuxer not ready: no utun interface and no usable Wi-Fi endpoint")
+                        return .failure(.noVPN("Không thấy kết nối VPN (không có giao diện utun) và cũng không tới được máy qua Wi-Fi. Bật LocalDevVPN rồi thử lại, hoặc bật đồng bộ qua Wi-Fi cho máy này (cắm cáp vào máy tính, mở Finder rồi bật đồng bộ qua Wi-Fi)."))
+                    }
+                    debugLog("[minimuxer] minimuxer ready via Wi-Fi endpoint without utun")
+                    // Co endpoint Wi-Fi dung duoc: bo qua yeu cau utun,
+                    // kiem tra endpoint/UDID nhu thuong o duoi.
                 }
 
                 // check iKEv2 too if in lockdown mode and ios >= 26.4
-                if self.gateway.pairingFileType != .rppairing && !net.isIKEv2IPSecAvailable {
+                // (chi khi co utun — khong co utun ma di Wi-Fi thi
+                // khong doi hoi ipsec).
+                if uTunPresent, self.gateway.pairingFileType != .rppairing && !net.isIKEv2IPSecAvailable {
                     if #available(iOS 26.4, *) {
                         debugLog("[minimuxer] minimuxer not ready: no ipsec interface (required for lockdown on iOS 26.4+)")
                         return .failure(.invalidVPN("utun is present but no ipsec/IKEv2 interface found — LocalDevVPN may not support the lockdown protocol on iOS 26.4+"))
