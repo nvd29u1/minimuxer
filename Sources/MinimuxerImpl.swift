@@ -146,9 +146,19 @@ final internal class MinimuxerImpl: MinimuxerAPI {
                     if let ip = try? await self.endpoint.ip() {
                         wifiUsable = testDeviceConnection(ifaddr: ip)
                     }
+                    // NVD 1.0 build 14: endpoint co the cu (refresh nen
+                    // chi chay khi interface doi) — thu thang peer
+                    // Wi-Fi (en0) tai day truoc khi ket luan khong co
+                    // duong nao toi duoc may.
+                    // "needs proper testing"
+                    if !wifiUsable, let freshWifi = wifiPeerIpFresh(), let wifiIp = await tryWifiPeerDirectly(ip: freshWifi, excluding: nil) {
+                        debugLog("[minimuxer] minimuxer ready via direct Wi-Fi peer \(wifiIp) without utun")
+                        wifiUsable = true
+                    }
                     if !wifiUsable {
-                        debugLog("[minimuxer] minimuxer not ready: no utun interface and no usable Wi-Fi endpoint")
-                        return .failure(.noVPN("Không thấy kết nối VPN (không có giao diện utun) và cũng không tới được máy qua Wi-Fi. Bật LocalDevVPN rồi thử lại, hoặc bật đồng bộ qua Wi-Fi cho máy này (cắm cáp vào máy tính, mở Finder rồi bật đồng bộ qua Wi-Fi)."))
+                        let tried = await triedPeersSummary(wifiIp: wifiPeerIpFresh())
+                        debugLog("[minimuxer] minimuxer not ready: no utun interface and no usable Wi-Fi endpoint; tried: \(tried)")
+                        return .failure(.noVPN("Không thấy kết nối VPN (không có giao diện utun) và cũng không tới được máy qua Wi-Fi (đã thử: \(tried)). Bật LocalDevVPN rồi thử lại, hoặc bật đồng bộ qua Wi-Fi cho máy này (cắm cáp vào máy tính, mở Finder rồi bật đồng bộ qua Wi-Fi)."))
                     }
                     debugLog("[minimuxer] minimuxer ready via Wi-Fi endpoint without utun")
                     // Co endpoint Wi-Fi dung duoc: bo qua yeu cau utun,
@@ -177,14 +187,32 @@ final internal class MinimuxerImpl: MinimuxerAPI {
         }
 
         // then check if device is ready
-        let deviceIp: String
+        var deviceIp: String
         do {
             deviceIp = try await self.endpoint.ip()
         } catch {
             switch connectionMode {
                 case .localVPN:
-                    debugLog("[minimuxer] minimuxer not ready: tunnel peer IP not available despite tunnel iface being present")
-                    return .failure(.noDevice("Không thấy máy qua VPN: tunnel đã lên nhưng không dò được máy qua tunnel. Bật đồng bộ qua Wi-Fi cho máy này (cắm cáp vào máy tính, mở Finder rồi bật đồng bộ qua Wi-Fi), mở LocalDevVPN rồi thử lại. Nguyên nhân: \(error.localizedDescription)"))
+                    // NVD 1.0 build 14: endpoint chua duoc dat (peer VPN
+                    // chet + refresh nen co the cu — refresh nen chi chay
+                    // khi interface doi). Refresh ep de do lai toan bo
+                    // peer, roi thu thang peer Wi-Fi (en0) truoc khi bao
+                    // loi: nhanh utun-co truoc day chet luon o day ma
+                    // khong thu Wi-Fi, dung truong hop may test 8/12
+                    // (tunnel len, peer 10.7.0.1 khong toi duoc).
+                    // "needs proper testing"
+                    await self.network.refreshEndpoint(force: true)
+                    if let ip = try? await self.endpoint.ip(), testDeviceConnection(ifaddr: ip) {
+                        debugLog("[minimuxer] minimuxer ready after forced endpoint refresh: \(ip)")
+                        deviceIp = ip
+                    } else if let freshWifi = wifiPeerIpFresh(), let wifiIp = await tryWifiPeerDirectly(ip: freshWifi, excluding: nil) {
+                        debugLog("[minimuxer] minimuxer ready via direct Wi-Fi peer \(wifiIp) after VPN peer failed")
+                        deviceIp = wifiIp
+                    } else {
+                        let tried = await triedPeersSummary(wifiIp: wifiPeerIpFresh())
+                        debugLog("[minimuxer] minimuxer not ready: tunnel peer IP not available despite tunnel iface being present (\(error.localizedDescription)); tried: \(tried)")
+                        return .failure(.noDevice("Không tới được máy. Đã thử: \(tried) — đều không trả lời lockdownd. Bật đồng bộ qua Wi-Fi cho máy này (cắm cáp vào máy tính, mở Finder rồi bật đồng bộ qua Wi-Fi), mở LocalDevVPN rồi thử lại."))
+                    }
                 case .remoteServer:
                     debugLog("[minimuxer] minimuxer not ready: remote endpoint IP is not configured or reachable")
                     return .failure(.noDevice("Remote endpoint IP is not configured or reachable. Cause: \(error.localizedDescription)"))
@@ -193,12 +221,23 @@ final internal class MinimuxerImpl: MinimuxerAPI {
             }
         }
         
-        let peerReachable = testDeviceConnection(ifaddr: deviceIp)
+        var peerReachable = testDeviceConnection(ifaddr: deviceIp)
         if !peerReachable {
             switch connectionMode {
                 case .localVPN:
-                    debugLog("[minimuxer] minimuxer not ready: failed to connect to tunnel peer IP")
-                    return .failure(.invalidVPN("Biết địa chỉ máy (\(deviceIp)) nhưng không kết nối được cổng trên máy — kiểm tra máy có cùng mạng Wi-Fi và đã bật đồng bộ qua Wi-Fi chưa, rồi thử lại"))
+                    // NVD 1.0 build 14: endpoint co nhung cong khong tra
+                    // loi — thu thang peer Wi-Fi truoc khi bao loi, nhu
+                    // nhanh endpoint nil o tren.
+                    if let freshWifi = wifiPeerIpFresh(), freshWifi != deviceIp,
+                       let wifiIp = await tryWifiPeerDirectly(ip: freshWifi, excluding: deviceIp) {
+                        debugLog("[minimuxer] minimuxer ready via direct Wi-Fi peer \(wifiIp) after tunnel peer \(deviceIp) failed")
+                        deviceIp = wifiIp
+                        peerReachable = true
+                    } else {
+                        let tried = await triedPeersSummary(wifiIp: wifiPeerIpFresh())
+                        debugLog("[minimuxer] minimuxer not ready: failed to connect to tunnel peer IP; tried: \(tried)")
+                        return .failure(.invalidVPN("Biết địa chỉ máy (\(deviceIp)) nhưng không kết nối được cổng trên máy. Đã thử: \(tried) — đều không trả lời lockdownd. Kiểm tra máy có cùng mạng Wi-Fi và đã bật đồng bộ qua Wi-Fi chưa, rồi thử lại"))
+                    }
                 case .remoteServer:
                     debugLog("[minimuxer] minimuxer not ready: failed to connect to remote endpoint IP \(deviceIp)")
                     return .failure(.notReachable("Remote endpoint \(deviceIp) is configured, but TCP port poll failed — target device is unreachable"))
@@ -382,6 +421,47 @@ final internal class MinimuxerImpl: MinimuxerAPI {
         try await restartWith(pairingFile: pairingFile, op: "reinitializePairingData")
     }
   
+    // NVD 1.0 build 14: dia chi Wi-Fi (en0) cua chinh may, quet moi
+    // tai diem loi — khong dung gia tri da luu cua refresh nen (co the
+    // cu, hoac nil vi refresh chi do Wi-Fi khi derived + override deu
+    // chet). Chi lay dia chi unicast thuong, bo link-local 169.254.
+    private func wifiPeerIpFresh() -> String? {
+        let ip = self.network.activeInterfaces.first(where: { $0.name == "en0" })?.ip ?? ""
+        guard !ip.isEmpty, !ip.hasPrefix("169.254."), ip != "10.7.0.1" else { return nil }
+        return ip
+    }
+
+    // NVD 1.0 build 14: thu thang peer Wi-Fi tai diem loi. Probe truc
+    // tiep cong lockdownd cua dia chi en0; toi duoc thi dat endpoint
+    // qua Wi-Fi va bao proxy biet may da gan, de duong cai tiep tuc
+    // ma khong can VPN. "needs proper testing"
+    private func tryWifiPeerDirectly(ip: String, excluding failedIp: String?) async -> String? {
+        guard ip != failedIp else { return nil }
+        let ok = testDeviceConnection(ifaddr: ip)
+        debugLog("[minimuxer] Wi-Fi peer direct attempt \(ip) -> \(ok ? "reachable" : "unreachable")")
+        guard ok else { return nil }
+        let changed = await self.endpoint.update(ip)
+        if changed {
+            self.proxyServer.notifyDeviceAttached(tunnelPeerIp: ip)
+        }
+        return ip
+    }
+
+    // NVD 1.0 build 14: tom tat ngan cac peer da thu, de loi tieng
+    // Viet neu ro da thu nhung duong nao thay vi chi noi chung
+    // "khong thay may".
+    private func triedPeersSummary(wifiIp: String?) async -> String {
+        let overrideIp = await self.connectionManager.overridePeerIp
+        let derivedIp = await self.connectionManager.derivedPeerIp
+        let managerWifiIp = await self.connectionManager.wifiPeerIp
+        var parts: [String] = []
+        if let overrideIp, !overrideIp.isEmpty { parts.append("VPN \(overrideIp)") }
+        if let derivedIp, !derivedIp.isEmpty, derivedIp != overrideIp { parts.append("VPN \(derivedIp)") }
+        let wifi = wifiIp ?? managerWifiIp
+        if let wifi, !wifi.isEmpty { parts.append("Wi-Fi \(wifi)") }
+        return parts.isEmpty ? "không rõ địa chỉ" : parts.joined(separator: ", ")
+    }
+
     func testDeviceConnection(ifaddr: String, timeout: Int) -> Bool {
         return NetworkUtils.testTCP(ip: ifaddr, port: self.gateway.servicePort, timeoutMs: timeout)
     }
