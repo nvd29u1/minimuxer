@@ -142,10 +142,10 @@ final internal class MinimuxerImpl: MinimuxerAPI {
                     // duong nao toi duoc may. Truoc day chet ngay o day
                     // du endpoint Wi-Fi van dung duoc, nen duong cai
                     // khong bao gio thu duoc Wi-Fi khi VPN tat.
-                    let wifiUsable: Bool = {
-                        guard let ip = try? await self.endpoint.ip() else { return false }
-                        return testDeviceConnection(ifaddr: ip)
-                    }()
+                    var wifiUsable = false
+                    if let ip = try? await self.endpoint.ip() {
+                        wifiUsable = testDeviceConnection(ifaddr: ip)
+                    }
                     if !wifiUsable {
                         debugLog("[minimuxer] minimuxer not ready: no utun interface and no usable Wi-Fi endpoint")
                         return .failure(.noVPN("Không thấy kết nối VPN (không có giao diện utun) và cũng không tới được máy qua Wi-Fi. Bật LocalDevVPN rồi thử lại, hoặc bật đồng bộ qua Wi-Fi cho máy này (cắm cáp vào máy tính, mở Finder rồi bật đồng bộ qua Wi-Fi)."))
