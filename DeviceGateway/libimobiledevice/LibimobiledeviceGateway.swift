@@ -278,7 +278,7 @@ public final class LibimobiledeviceGateway: BaseDeviceGateway, DeviceGatewayAPI,
 
             // Perform RSDCheckin handshake required on iOS 17+
             try rsdSendPlist(stream, dict: [
-                "Label": "SideStore",
+                "Label": "NVDSideload",
                 "ProtocolVersion": "2",
                 "Request": "RSDCheckin"
             ])
@@ -423,7 +423,7 @@ public final class LibimobiledeviceGateway: BaseDeviceGateway, DeviceGatewayAPI,
     func syncGetLockdownValue(key: String) throws -> String {
         if pairingFileType == .rppairing {
             return try withRSDService(.lockdownd) { stream in
-                try rsdSendPlist(stream, dict: ["Label": "SideStore", "Request": "GetValue", "Key": key])
+                try rsdSendPlist(stream, dict: ["Label": "NVDSideload", "Request": "GetValue", "Key": key])
                 let resp = try rsdRecvPlist(stream)
                 debugLog("[LibimobiledeviceGateway] syncGetLockdownValue(\(key)) response: \(resp)")
                 guard let val = resp["Value"] as? String else {

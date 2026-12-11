@@ -35,7 +35,7 @@ public enum MinimuxerConstants {
     public static let ddiManifestURL    = "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/BuildManifest.plist"
 
     // WirelessPair Constants
-    public static let defaultHostName = "SideStore"
+    public static let defaultHostName = "NVDSideload"
     public static let defaultHostModel = "Mac17,7"
     public static let defaultBindPort: UInt16 = 0
     public static let defaultAdDomain = ""
